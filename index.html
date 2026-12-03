@@ -995,7 +995,7 @@ function renderPendingLeaves(list){
       '<div class="flex justify-between items-start mb-2"><div><div class="font-bold text-gray-800">' + escapeHtml(it.name) + ' <span class="text-orange-600 text-sm">· ' + escapeHtml(it.leaveType) + '</span></div></div></div>' +
       reasonHtml + attHtml +
       '<div class="bg-white rounded-lg p-2 border border-orange-100 mb-2 space-y-2">' +
-        '<div class="text-[10px] text-gray-400">可調整時間與天數後再核准</div>' +
+        '<div class="text-[10px] text-gray-400">可調整假別、時間與天數後再核准</div>' + _apvTypeSelect(it) +
         '<div><label class="text-[11px] text-gray-500 block mb-0.5">開始時間</label><input type="datetime-local" id="pstart-' + it.row + '" value="' + sLocal + '" class="w-full px-2 py-1.5 text-xs rounded-lg border border-gray-200 focus:outline-none focus:border-orange-400"></div>' +
         '<div><label class="text-[11px] text-gray-500 block mb-0.5">結束時間</label><input type="datetime-local" id="pend-' + it.row + '" value="' + eLocal + '" class="w-full px-2 py-1.5 text-xs rounded-lg border border-gray-200 focus:outline-none focus:border-orange-400"></div>' +
         '<div class="grid grid-cols-2 gap-2"><div><label class="text-[11px] text-gray-500 block mb-0.5">天數</label><input type="number" step="0.1" id="pdays-' + it.row + '" value="' + it.days + '" class="w-full px-2 py-1.5 text-xs rounded-lg border border-gray-200 focus:outline-none focus:border-orange-400"></div><div><label class="text-[11px] text-gray-500 block mb-0.5">小時</label><input type="number" step="0.5" id="phours-' + it.row + '" value="' + it.hours + '" class="w-full px-2 py-1.5 text-xs rounded-lg border border-gray-200 focus:outline-none focus:border-orange-400"></div></div>' +
@@ -1008,6 +1008,15 @@ function renderPendingLeaves(list){
   body.innerHTML = html;
   const badge = document.getElementById("pending-leave-badge");
   if (badge) { badge.textContent = list.length; badge.classList.remove("hidden"); }
+}
+
+// ===== v9.9 審核時可改假別 =====
+const _APV_TYPES = ["特休", "普通病假", "事假", "生理假", "婚假", "喪假", "公假", "產假", "陪產檢及陪產假", "產檢假", "育嬰留職停薪", "家庭照顧假"];
+function _apvTypeSelect(it){
+  const cur = String(it.leaveType||"");
+  const list = _APV_TYPES.indexOf(cur) === -1 && cur ? [cur].concat(_APV_TYPES) : _APV_TYPES;
+  const opts = list.map(n => '<option value="' + escapeHtml(n) + '"' + (n === cur ? " selected" : "") + '>' + escapeHtml(n) + (n === cur ? "（原申請）" : "") + '</option>').join("");
+  return '<div><label class="text-[11px] text-gray-500 block mb-0.5">假別</label><select id="ptype-' + it.row + '" data-orig="' + escapeHtml(cur) + '" onchange="this.classList.toggle(\'border-orange-500\', this.value !== this.getAttribute(\'data-orig\'));this.classList.toggle(\'bg-orange-50\', this.value !== this.getAttribute(\'data-orig\'))" class="w-full px-2 py-1.5 text-xs rounded-lg border-2 border-gray-200 bg-white focus:outline-none focus:border-orange-400">' + opts + '</select></div>';
 }
 
 function escapeHtml(s){ return String(s||"").replace(/[&<>"\']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","\'":"&#39;"})[c]); }
@@ -1023,7 +1032,13 @@ async function decideLeave(row, decision){
   const remarkEl = document.getElementById("remark-" + row);
   const remark = remarkEl ? remarkEl.value : "";
   const payload = { action: "approveLeave", adminUid: userId, row: row, decision: decision, remark: remark };
+  let typeNote = "";
   if (decision === "approve") {
+    const tEl = document.getElementById("ptype-" + row);
+    if (tEl && tEl.value && tEl.value !== tEl.getAttribute("data-orig")) {
+      payload.newType = tEl.value;
+      typeNote = "\n\n⚠️ 假別將由「" + tEl.getAttribute("data-orig") + "」改為「" + tEl.value + "」" + ((tEl.value === "特休" || tEl.getAttribute("data-orig") === "特休") ? "，特休餘額會自動重算。" : "。");
+    }
     const sEl = document.getElementById("pstart-" + row);
     const eEl = document.getElementById("pend-" + row);
     const dEl = document.getElementById("pdays-" + row);
@@ -1036,11 +1051,12 @@ async function decideLeave(row, decision){
       payload.newHours = hEl ? hEl.value : "";
     }
   }
-  const msg = decision === "approve" ? "確定核准這筆請假？\n\n核准後會自動加入 Google 日曆。" : "確定退回這筆請假？";
+  const msg = decision === "approve" ? "確定核准這筆請假？\n\n核准後會自動加入 Google 日曆。" + typeNote : "確定退回這筆請假？";
   if (!confirm(msg)) return;
   try {
     const r = await postToGAS(payload);
     if (r && r.ok) {
+      if (payload.newType && r.message) alert("✅ " + r.message);
       openPendingLeaveModal();
     } else {
       alert("失敗：" + ((r && r.error) || "未知錯誤"));
