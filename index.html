@@ -415,23 +415,23 @@ function wvRender(){
   document.getElementById("wv-status").innerHTML=_wvStatusHtml(r);
   var warnN=0;
   var h='<div class="flex flex-wrap items-center justify-between gap-2 mb-1"><div id="wv-total" class="text-xs font-semibold text-gray-600">'+_wvTotalHtml()+'</div>'
-    +'<div class="text-[11px] text-gray-400">點紅色假單可修改；姓名下或缺勤日可「＋補假」；加班(核實)欄可直接改</div></div>';
+    +'<div class="text-[11px] text-gray-400">點紅色假單可修改；姓名下或缺勤日可「＋補假」「＋補卡」；加班(核實)欄可直接改</div></div>';
   h+='<div class="wv-wrap" style="max-height:62vh"><table class="wv-t"><thead><tr><th class="nm">老師</th>';
   days.forEach(function(d){h+='<th class="'+(d.weekend?"we":"")+'">'+_wvEsc(d.label)+'</th>'});
   h+='<th class="sep">出勤</th><th>加班<br>系統</th><th>加班<br>核實</th><th>調整說明</th><th>已核准請假</th><th>待審核</th><th>缺卡／缺勤</th></tr></thead><tbody>';
   r.teachers.forEach(function(t,ti){
     var warn=t.missing&&t.missing.length;if(warn)warnN++;
-    h+='<tr class="'+(warn?"warn":"")+'"><td class="nm">'+_wvEsc(t.label)+(t.owner?'':'<br><button type="button" class="wv-add" onclick="wvAddLeaveUI('+ti+',null)">＋補假</button>')+'</td>';
+    h+='<tr class="'+(warn?"warn":"")+'"><td class="nm">'+_wvEsc(t.label)+(t.owner?'':'<br><button type="button" class="wv-add" onclick="wvAddLeaveUI('+ti+',null)">＋補假</button> <button type="button" class="wv-add" style="border-color:#a78bfa;color:#6d28d9" onclick="wvPunchUI('+ti+',null)">＋補卡</button>')+'</td>';
     days.forEach(function(d){
       var x=(t.daily&&t.daily[d.key])||{recs:[],lvs:[]},c='';
-      (x.recs||[]).forEach(function(p){c+='<span class="wv-tm">'+_wvEsc(p.a)+' '+_wvEsc(p.t)+'</span>'});
+      (x.recs||[]).forEach(function(p,pi){c+='<span class="wv-tm">'+_wvEsc(p.a)+' '+_wvEsc(p.t)+(p.s?' <span style="color:#7c3aed;font-family:sans-serif;font-size:10px">（補）</span><button type="button" title="刪除這筆補登" style="color:#dc2626;font-size:10px;margin-left:2px" onclick="wvDelPunch('+ti+',\''+d.key+'\','+pi+')">✕</button>':'')+'</span>'});
       (x.lvs||[]).forEach(function(l,li){
         c+='<button type="button" class="wv-lvb'+(l.pending?' pd':'')+'" onclick="wvEditLeave('+ti+',\''+d.key+'\','+li+')">✏️ '+_wvEsc(l.type)+' '+_wvEsc(l.time)+(l.pending?'（待審）':'')+'</button>';
       });
-      if(x.missing)c+='<span class="wv-mis">⚠️ '+_wvEsc(x.missing)+'</span>';
+      if(x.missing)c+='<span class="wv-mis">⚠️ '+_wvEsc(x.missing)+'</span>'+(t.owner?'':'<button type="button" class="wv-add" style="border-color:#a78bfa;color:#6d28d9" onclick="wvPunchUI('+ti+',\''+d.key+'\')">＋補卡</button>');
       if(x.otMin)c+='<span class="wv-otd">超時 '+_wvHM(x.otMin)+'｜計 '+x.otH+'h</span>';
       if(d.weekend&&x.dur)c+='<span class="wv-otd">週末 '+_wvHM(x.dur)+'</span>';
-      if(x.absent&&!t.owner)c+='<span class="wv-mis">無打卡、無假單</span><button type="button" class="wv-add" style="border-color:#f87171;color:#dc2626" onclick="wvAddLeaveUI('+ti+',\''+d.key+'\')">＋補假</button>';
+      if(x.absent&&!t.owner)c+='<span class="wv-mis">無打卡、無假單</span><button type="button" class="wv-add" style="border-color:#f87171;color:#dc2626" onclick="wvAddLeaveUI('+ti+',\''+d.key+'\')">＋補假</button> <button type="button" class="wv-add" style="border-color:#a78bfa;color:#6d28d9" onclick="wvPunchUI('+ti+',\''+d.key+'\')">＋補卡</button>';
       if(!c)c='<span class="wv-dash">—</span>';
       h+='<td class="day'+(d.weekend?" we":"")+'">'+c+'</td>';
     });
@@ -526,8 +526,45 @@ async function _wvSubmit(p){
     await wvLoad(0);
   }catch(e){
     alert("❌ "+(e&&e.message?e.message:e)+"\n\n若不確定是否已寫入，請先重新整理畫面確認，再決定要不要重送。");
-    if(btn){btn.disabled=false;btn.textContent=p.action==="wvAddLeave"?"補登假單":"儲存修改"}
+    if(btn){btn.disabled=false;btn.textContent=btn.dataset.label||(p.action==="wvAddLeave"?"補登假單":"儲存修改")}
   }finally{_wv.busy=false}
+}
+
+// ---- v9.10 補打卡（走 wvAddLeave 路由 kind:'punch'；刪除走 wvUpdateLeave 路由 kind:'deletePunch'）----
+function wvPunchUI(ti,dayKey){
+  var t=_wv.data.teachers[ti];
+  if(!dayKey){var ab=_wv.data.days.filter(function(d){var x=t.daily[d.key];return !d.weekend&&x&&(x.absent||x.missing)});dayKey=ab.length?ab[0].key:_wv.data.weekStart}
+  var x=t.daily[dayKey]||{},iso=_wvIso(dayKey);
+  var needIn=!x.recs||!x.recs.length||x.missing==='缺上班卡',needOut=!x.recs||!x.recs.length||x.missing==='缺下班卡';
+  var html='<div class="card"><div class="flex items-center justify-between"><div class="font-bold text-gray-800">＋ 補打卡</div><button onclick="_wvCloseEditor()" class="text-gray-400 text-2xl leading-none">×</button></div>'
+    +'<div class="text-xs text-gray-500 mt-1">'+_wvEsc(t.label)+(x.missing?'｜'+_wvEsc(x.missing):'')+'</div>'
+    +'<label>日期</label><input id="wvp-date" type="date" value="'+iso+'">'
+    +'<label>上班時間'+(needIn?'':'（已有，不需補可留空）')+'</label><input id="wvp-in" type="time" value="'+(needIn?'08:00':'')+'">'
+    +'<label>下班時間'+(needOut?'':'（已有，不需補可留空）')+'</label><input id="wvp-out" type="time" value="'+(needOut?'17:00':'')+'">'
+    +'<label>原因（選填，會記在打卡紀錄）</label><input id="wvp-note" type="text" maxlength="100" placeholder="例：手機沒電、忘記打卡">'
+    +'<div class="text-[11px] text-violet-700 bg-violet-50 rounded-lg px-2 py-1.5 mt-3">會寫進打卡紀錄並標記「園長補登」，加班與出勤天數會依補登時間重新計算。只要補的那一欄有填就好，另一欄可留空。</div>'
+    +'<div class="flex gap-2 mt-3"><button onclick="_wvCloseEditor()" class="flex-1 bg-gray-100 text-gray-700 rounded-xl py-2.5 text-sm">取消</button>'
+    +'<button id="wve-save" class="flex-1 bg-violet-600 text-white rounded-xl py-2.5 text-sm font-bold">補登打卡</button></div></div>';
+  _wvOpenEditor(html,async function(){
+    var date=document.getElementById("wvp-date").value,ti_=document.getElementById("wvp-in").value,to_=document.getElementById("wvp-out").value,n=document.getElementById("wvp-note").value;
+    if(!date){alert("請選日期");return}
+    var punches=[];if(ti_)punches.push({action:"上班",time:ti_});if(to_)punches.push({action:"下班",time:to_});
+    if(!punches.length){alert("請至少填一個時間");return}
+    if(ti_&&to_&&to_<=ti_){alert("下班時間要晚於上班時間");return}
+    await _wvSubmit({action:"wvAddLeave",kind:"punch",adminUid:userId,uid:t.uid,date:date,punches:punches,note:n});
+  });
+  var sb=document.getElementById("wve-save");if(sb)sb.dataset.label="補登打卡";
+}
+async function wvDelPunch(ti,dayKey,pi){
+  var t=_wv.data.teachers[ti],p=t.daily[dayKey].recs[pi];
+  if(!p||!p.s)return;
+  if(!confirm("刪除這筆園長補登的打卡？\n\n"+t.label+"｜"+dayKey+" "+p.a+" "+p.t))return;
+  if(_wv.busy)return;_wv.busy=true;
+  try{
+    var r=await postToGAS({action:"wvUpdateLeave",kind:"deletePunch",adminUid:userId,row:p.row,uid:t.uid,date:dayKey,punchAction:p.a,time:p.t});
+    if(!r||!r.ok)throw new Error((r&&r.message)||"失敗");
+    alert("✅ "+r.message);_wv.busy=false;await wvLoad(0);
+  }catch(e){alert("❌ "+(e&&e.message?e.message:e))}finally{_wv.busy=false}
 }
 
 // ---- 核實存檔 ----
