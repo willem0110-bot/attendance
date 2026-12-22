@@ -69,6 +69,15 @@
       </div>
     </div>
 
+    <!-- v10.4 今日打卡紀錄 -->
+    <div class="card px-5 py-3 rise">
+      <div class="flex items-center justify-between mb-1.5">
+        <h3 class="serif font-bold text-sm">今日打卡紀錄<span id="t-date" class="text-xs font-normal text-gray-400 ml-1.5"></span></h3>
+        <button type="button" id="t-reload" onclick="loadToday()" class="text-xs text-gray-500 underline underline-offset-2 py-1 pl-3">重新整理</button>
+      </div>
+      <div id="t-list" class="flex flex-wrap gap-1.5" style="min-height:28px"></div>
+    </div>
+
     <div id="p-grid" class="grid grid-cols-2 gap-3 rise"></div>
 
     <p class="text-center text-xs text-gray-400 pt-1">感應後點一下即可打卡 · 系統自動記錄真實 LINE 身分</p>
@@ -126,7 +135,7 @@ function notice(icon, title, body, retry, relogin){
    LINE 內建瀏覽器冷啟動時，第一個跨網域請求常會失敗（GAS /exec 會 302 轉址），
    造成老師必須手動按第二次才成功。check 與 verifyPunch 都是唯讀的，
    重試不會有副作用；打卡寫入則一次都不重試，避免重複紀錄。 */
-var XG_RETRY_SAFE = ["check", "verifyPunch"];
+var XG_RETRY_SAFE = ["check", "verifyPunch", "myWeekPunches"];
 
 function _xgSleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
 
@@ -314,6 +323,60 @@ function renderPunch(){
     </button>`;
   }).join("");
   show("screen-punch");
+  clearToday();
+  loadToday();
+}
+
+/* ===== v10.4 今日打卡紀錄（內容取自後端實際寫入的紀錄，後端以 LINE 憑證確認本人）===== */
+var todaySeq = 0;
+
+/* 清空畫面，並讓還在路上的回應作廢，避免共用裝置上被下一位看到 */
+function clearToday(){
+  todaySeq++;
+  document.getElementById("t-list").textContent = "";
+  document.getElementById("t-date").textContent = "";
+}
+
+function todayNote(msg){
+  const el = document.getElementById("t-list"), sp = document.createElement("span");
+  sp.className = "text-xs text-gray-500 py-1";
+  sp.textContent = msg;
+  el.textContent = "";
+  el.appendChild(sp);
+}
+
+async function loadToday(){
+  if(!userId) return;
+  const seq = ++todaySeq;
+  const list = document.getElementById("t-list"), date = document.getElementById("t-date"), btn = document.getElementById("t-reload");
+  btn.disabled = true; btn.textContent = "更新中…";
+  if(!list.children.length) todayNote("載入中…");
+  try{
+    const r = await postToGAS({ action:"myWeekPunches" });
+    if(seq !== todaySeq) return;
+    const d = r && r.ok ? r.days.filter(x => x.today)[0] : null;
+    if(!d){
+      date.textContent = "";
+      todayNote(r && r.reason === "auth" ? "LINE 登入已過期，請按「換人」重新登入" : (r && r.message) || "今日紀錄暫時載入不到，請按重新整理");
+      return;
+    }
+    date.textContent = d.date.slice(5) + "（" + d.dow + "）";
+    if(!d.punches.length){ todayNote("今天還沒有打卡"); return; }
+    list.textContent = "";
+    d.punches.forEach(p => {
+      const a = ACTIONS.filter(x => x.key === p.action)[0];
+      const chip = document.createElement("span"), t = document.createElement("b");
+      chip.className = "inline-block rounded-lg px-2 py-1 text-xs font-medium whitespace-nowrap";
+      chip.style.background = a ? a.bg : "#F7F3EA";
+      t.className = "tabnum"; t.textContent = p.time;
+      chip.append(p.action + " ", t, p.added ? "（補登）" : "");
+      list.appendChild(chip);
+    });
+  }catch(e){
+    if(seq === todaySeq){ date.textContent = ""; todayNote("今日紀錄暫時載入不到，請按重新整理"); }
+  }finally{
+    if(seq === todaySeq || !userId){ btn.disabled = false; btn.textContent = "重新整理"; }
+  }
 }
 
 function updateClock(){
@@ -373,6 +436,7 @@ async function doPunch(action, confirmDuplicate){
       const sub = (r.time || "") + (r.distance != null ? "  \u00b7  \u8ddd\u96e2 " + Math.round(r.distance) + " \u516c\u5c3a" : "");
       setModal("\u2705", action + " \u6253\u5361\u6210\u529f", (r.message || (userName + " \u8001\u5e2b")), sub, true);
       setTimeout(()=>{ closeModal(); }, 6000);
+      loadToday();
       return;
     }
 
@@ -402,6 +466,7 @@ async function doPunch(action, confirmDuplicate){
 
     /* v9.3 已送出但沒收到回應 → 直接查證，不讓老師憑感覺猜 */
     const v = await verifyAfterFailure(action);
+    loadToday();
 
     if(v && v.found){
       setModal("\u2705", action + " \u5df2\u5b8c\u6210",
@@ -425,7 +490,7 @@ function checkIdle(){
   if(idleCleared) return;
   if(Date.now() - lastActivity >= IDLE_MS){
     idleCleared = true;
-    userId = null; userName = ""; gpsCache = null;
+    userId = null; userName = ""; gpsCache = null; clearToday();
     if(clockTimer){ clearInterval(clockTimer); clockTimer = null; }
     closeModal();
     notice("🔒", "已自動登出", "為保護個人資料，閒置過久已清除身分。請點下方按鈕重新感應打卡。", true);
@@ -434,14 +499,18 @@ function checkIdle(){
 ["mousemove","mousedown","click","keydown","scroll","wheel","touchstart","touchmove","touchend","pointerdown"]
   .forEach(ev => window.addEventListener(ev, markActivity, { passive:true }));
 setInterval(checkIdle, 15000);
-document.addEventListener("visibilitychange", ()=>{ if(!document.hidden) checkIdle(); });
+document.addEventListener("visibilitychange", ()=>{
+  if(document.hidden) return;
+  checkIdle();
+  if(userId && !document.getElementById("screen-punch").classList.contains("hidden")) loadToday();
+});
 window.addEventListener("focus", checkIdle);
 
 /* ===== 完全登出（換人）===== */
 function fullLogout(){
   try{ if(window.liff && liff.logout) liff.logout(); }catch(e){}
   try{ sessionStorage.clear(); localStorage.clear(); }catch(e){}
-  userId = null; userName = ""; gpsCache = null;
+  userId = null; userName = ""; gpsCache = null; clearToday();
   history.replaceState(null, "", location.pathname);
   location.replace(location.pathname);
 }
