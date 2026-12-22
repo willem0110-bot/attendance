@@ -130,7 +130,11 @@ var XG_RETRY_SAFE = ["check", "verifyPunch"];
 
 function _xgSleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
 
+/* v10.2 每次請求都帶 LINE access token，由後端向 LINE 確認本人；uid 後端不再採用 */
+function xgAccessToken(){ try{ return (window.liff && liff.getAccessToken()) || ""; }catch(e){ return ""; } }
+
 async function _postOnce(p){
+  p = Object.assign({}, p, { accessToken: xgAccessToken() });
   const r = await fetch(GAS_URL, { method:"POST", headers:{ "Content-Type":"text/plain" }, body: JSON.stringify(p) });
   const txt = await r.text();
   try{ return { ok:true, data: JSON.parse(txt) }; }
@@ -155,7 +159,10 @@ async function postToGAS(p){
       last = (netErr && netErr.message) ? netErr.message : String(netErr);
       continue;
     }
-    if(res.ok) return res.data;
+    if(res.ok){
+      if(res.data && res.data.reason === "verify_error" && safe && i < tries - 1){ last = res.data.message; continue; }
+      return res.data;
+    }
     last = res.msg;
   }
   const err = new Error(last);
@@ -247,6 +254,13 @@ async function init(){
 
     step = "backend";
     const r = await postToGAS({ uid:userId, action:"check", lat:0, lon:0 });
+    if(r && r.reason === "auth"){
+      notice("🔒", "請重新登入 LINE", r.message, false, true);
+      return;
+    }
+    if(r && r.reason === "verify_error"){
+      const ve = new Error(r.message); ve.xgStep = "backend"; throw ve;
+    }
     if(r && r.status === "unregistered"){
       notice("\ud83d\udc4b", "\u7b2c\u4e00\u6b21\u4f7f\u7528\uff0c\u8acb\u5148\u5b8c\u6210\u7d81\u5b9a",
         "\u8acb\u5148\u958b\u555f\u300c\u6559\u5e2b\u51fa\u7f3a\u52e4\u7cfb\u7d71\u300d\u5b8c\u6210\u8a3b\u518a\uff08\u90e8\u9580\uff0f\u89d2\u8272\uff0f\u5230\u8077\u65e5\uff09\uff0c\u4e4b\u5f8c\u5c31\u80fd\u7528\u9019\u5f35 QR \u5feb\u901f\u6253\u5361\u3002", false, false);
@@ -359,6 +373,13 @@ async function doPunch(action, confirmDuplicate){
       const sub = (r.time || "") + (r.distance != null ? "  \u00b7  \u8ddd\u96e2 " + Math.round(r.distance) + " \u516c\u5c3a" : "");
       setModal("\u2705", action + " \u6253\u5361\u6210\u529f", (r.message || (userName + " \u8001\u5e2b")), sub, true);
       setTimeout(()=>{ closeModal(); }, 6000);
+      return;
+    }
+
+    /* v10.2 LINE 登入過期：這筆沒有寫入，請老師重新登入 */
+    if(r && r.reason === "auth"){
+      closeModal();
+      notice("🔒", "請重新登入 LINE", r.message, false, true);
       return;
     }
 

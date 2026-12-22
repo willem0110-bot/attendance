@@ -74,7 +74,7 @@ function xgWithTimeout(p,ms,label){return Promise.race([p,new Promise(function(_
 function fullLogout(){try{if(window.liff&&typeof liff.isLoggedIn==="function"&&liff.isLoggedIn())liff.logout()}catch(e){}try{sessionStorage.clear()}catch(e){}try{localStorage.clear()}catch(e){}try{history.replaceState(null,"",location.pathname+location.search)}catch(e){}userId=null;userName=null;userBirthday=null;window.location.replace(location.pathname+"?nc="+Date.now())}
 function xgReloadApp(){window.location.replace(location.pathname+"?nc="+Date.now())}
 function xgShowInitError(msg){var el=document.getElementById("screen-loading");if(!el)return;el.innerHTML='<img src="logo.png" class="w-20 h-20 mx-auto rounded-full mb-4" alt="星安幼兒園" /><h1 class="text-xl font-bold text-gray-800 mb-2">星安幼兒園出缺勤系統</h1><p class="text-red-600 font-bold text-sm mb-1">登入初始化沒有完成</p><p class="text-gray-500 text-xs mb-5 break-all" id="xg-init-err"></p><button type="button" onclick="xgReloadApp()" class="w-full py-3 bg-brand text-white font-bold rounded-xl mb-3">🔄 重新載入</button><button type="button" onclick="fullLogout()" class="w-full py-3 bg-white border border-gray-300 text-gray-700 font-bold rounded-xl">🧹 清除登入資料，重新登入</button><p class="text-gray-400 text-xs mt-4 leading-relaxed">若仍卡住：先「完全關閉 LINE」（上滑滑掉）再從 LINE 內的連結重新開啟。</p>';document.getElementById("xg-init-err").textContent=msg||"";showScreen("loading")}
-async function init(){try{await xgWithTimeout(liff.init({liffId:LIFF_ID}),XG_INIT_TIMEOUT_MS,"LINE 初始化");if(!liff.isLoggedIn()){liff.login();return}const p=await xgWithTimeout(liff.getProfile(),XG_PROFILE_TIMEOUT_MS,"讀取 LINE 個人資料");if(!p||!p.userId)throw new Error("無法取得 LINE 使用者身分");userId=p.userId;const r=await xgWithTimeout(postToGAS({uid:userId,action:"check",lat:0,lon:0}),XG_CHECK_TIMEOUT_MS,"連線後端");if(r.status==="unregistered")showScreen("bind");else{userName=r.name||"老師";userBirthday=r.birthday||null;showMainScreen(r.quota);checkAdminAndSetup()}}catch(e){console.error(e);userId=null;xgShowInitError((e&&e.message)?e.message:String(e))}}
+async function init(){try{await xgWithTimeout(liff.init({liffId:LIFF_ID}),XG_INIT_TIMEOUT_MS,"LINE 初始化");if(!liff.isLoggedIn()){liff.login();return}const p=await xgWithTimeout(liff.getProfile(),XG_PROFILE_TIMEOUT_MS,"讀取 LINE 個人資料");if(!p||!p.userId)throw new Error("無法取得 LINE 使用者身分");userId=p.userId;const r=await xgWithTimeout(postToGAS({uid:userId,action:"check",lat:0,lon:0}),XG_CHECK_TIMEOUT_MS,"連線後端");if(r.reason==="auth"||r.reason==="verify_error")throw new Error(r.message);if(r.status==="unregistered")showScreen("bind");else{userName=r.name||"老師";userBirthday=r.birthday||null;showMainScreen(r.quota);checkAdminAndSetup()}}catch(e){console.error(e);userId=null;xgShowInitError((e&&e.message)?e.message:String(e))}}
 function showScreen(n){["loading","bind","main"].forEach(s=>document.getElementById("screen-"+s).classList.add("hidden"));document.getElementById("screen-"+n).classList.remove("hidden")}
 function applyBirthdayUI(){const line=document.getElementById("birthday-line"),txt=document.getElementById("birthday-text"),hat=document.getElementById("bday-hat"),greet=document.getElementById("greet-line"),nameEl=document.getElementById("display-name");if(!userBirthday){if(line)line.classList.add("hidden");return}const m=String(userBirthday).match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/)||String(userBirthday).match(/^()(\d{1,2})[\/\-](\d{1,2})$/);if(!m){if(line)line.classList.add("hidden");return}const bm=Number(m[2]),bd=Number(m[3]);if(line&&txt){txt.textContent=bm+"/"+bd;line.classList.remove("hidden")}const n=new Date();if(n.getMonth()+1===bm&&n.getDate()===bd){if(hat)hat.classList.remove("hidden");if(greet){greet.textContent="🎉 祝你生日快樂！";greet.className="text-sm font-bold text-pink-600"}if(nameEl)nameEl.className="text-2xl font-black text-gray-800"}}
 function showMainScreen(q){document.getElementById("display-name").textContent=userName+" 老師您好";applyBirthdayUI();showScreen("main");updateClock();setInterval(updateClock,1000);const n=new Date(),p=n=>String(n).padStart(2,"0"),t=n.getFullYear()+"-"+p(n.getMonth()+1)+"-"+p(n.getDate());document.getElementById("leave-start").value=t+"T08:00";document.getElementById("leave-end").value=t+"T17:00";if(q){window.lastQuota=q;document.getElementById("quota-bar").classList.remove("hidden");document.getElementById("quota-left").textContent=q.annualLeft;document.getElementById("quota-total").textContent=q.annualTotal;const periodEl=document.getElementById("quota-period");if(q.period&&q.period.start&&q.period.end){periodEl.innerHTML="期間 "+q.period.start+" ~ "+q.period.end+(q.period.manual?' <span class="text-amber-600">(手動)</span>':"")}else{periodEl.textContent=""}if(q.seniorityText){document.getElementById("seniority-text").textContent=q.seniorityText}else{document.getElementById("seniority-text").textContent="-"}(function(){const bl=document.getElementById("basedate-line"),bt=document.getElementById("basedate-text");if(!bl||!bt)return;let hs="";if(q.hireDate){const h=new Date(q.hireDate);if(!isNaN(h))hs=h.getFullYear()+"/"+(h.getMonth()+1)+"/"+h.getDate()}if(q.leaveBaseDate&&q.leaveBaseDate!==hs){bt.textContent=q.leaveBaseDate;bl.classList.remove("hidden")}else{bl.classList.add("hidden")}})();if(q.hireDate){const hd=new Date(q.hireDate);if(!isNaN(hd)){document.getElementById("hire-date-text").textContent=hd.getFullYear()+"/"+(hd.getMonth()+1)+"/"+hd.getDate()}else{document.getElementById("hire-date-text").textContent=q.hireDate}}else{document.getElementById("hire-date-text").textContent="未設定"}}}
@@ -126,7 +126,16 @@ function getLocation(){return new Promise((res,rej)=>{if(!navigator.geolocation)
 // v9.1 只讀查詢類動作允許自動重試；寫入類動作（打卡／請假／審核／調整）一律不重試，避免重複寫入
 var XG_RETRY_SAFE=["check","checkWhitelist","getOptions","myLeaves","myAdjustments","checkAdmin","getTeacherListForAdmin","getMonthlyReminders","getPendingLeaves","getTeacherLeaveDetail","getAttendanceReport","getCancellableLeaves","getUnpaidLeaves","getAllTeachersQuota","getAdjustmentLog","getPendingSettlements","getWeekVerify","getWeekVerifyDaily","myWeekPunches"];
 function _xgSleep(ms){return new Promise(function(r){setTimeout(r,ms)})}
+// v10.2 每次請求都帶 LINE access token，由後端向 LINE 確認本人；uid／adminUid 後端不再採用
+function xgAccessToken(){try{return (window.liff&&liff.getAccessToken())||""}catch(e){return ""}}
+function xgAuthBanner(msg){
+  var el=document.getElementById("xg-auth-banner");
+  if(!el){el=document.createElement("div");el.id="xg-auth-banner";el.style.cssText="position:fixed;left:12px;right:12px;top:12px;z-index:9999;background:#FFFBF5;border:2px solid #B84A2F;border-radius:16px;padding:14px;box-shadow:0 8px 30px rgba(0,0,0,.2);text-align:center";
+    el.innerHTML='<p style="color:#2A2622;font-size:14px;margin:0 0 10px"></p><button type="button" onclick="fullLogout()" style="background:#B84A2F;color:#fff;font-weight:700;font-size:14px;border:0;border-radius:12px;padding:10px 24px">重新登入</button>';document.body.appendChild(el)}
+  el.firstChild.textContent=msg||"LINE 登入已過期，請重新登入"
+}
 async function _postOnce(p){
+  p=Object.assign({},p,{accessToken:xgAccessToken()});
   var r=await fetch(GAS_URL,{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify(p)});
   var txt=await r.text();
   try{return {ok:true,data:JSON.parse(txt)}}catch(e){
@@ -145,7 +154,12 @@ async function postToGAS(p){
     if(i>0)await _xgSleep(800*i);
     var res;
     try{res=await _postOnce(p)}catch(netErr){last="連線失敗："+((netErr&&netErr.message)?netErr.message:netErr);continue}
-    if(res.ok)return res.data;
+    if(res.ok){
+      var d=res.data;
+      if(d&&d.reason==="verify_error"&&safe&&i<tries-1){last=d.message;continue}
+      if(d&&d.reason==="auth"&&p.action!=="check"&&p.action!=="myWeekPunches")xgAuthBanner(d.message);
+      return d
+    }
     last=res.msg;
     if(!res.transient)break;
   }
