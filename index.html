@@ -101,7 +101,7 @@ function setHistoryRange(kind){const ids=["hr-recent","hr-3m","hr-year"];ids.for
 async function loadHistory(from,to){const el=document.getElementById("leave-history");el.innerHTML='<p class="text-center text-gray-400 text-sm py-4">載入中...</p>';try{const q1={uid:userId,action:"myLeaves",lat:0,lon:0},q2={uid:userId,action:"myAdjustments",lat:0,lon:0};if(from){q1.from=from;q2.from=from}if(to){q1.to=to;q2.to=to}const[lr,ar]=await Promise.all([postToGAS(q1),postToGAS(q2).catch(()=>({status:"ok",adjustments:[]}))]);const _ts=s=>{const t=new Date(String(s||"").replace(/\//g,"-").replace(" ","T")).getTime();return isNaN(t)?0:t};const items=[];if(lr&&lr.status==="ok"&&lr.leaves)lr.leaves.forEach(l=>items.push({kind:"leave",ts:_ts(l.time),data:l}));if(ar&&ar.status==="ok"&&ar.adjustments)ar.adjustments.forEach(a=>items.push({kind:"adjust",ts:_ts(a.time),data:a}));if(items.length===0){el.innerHTML='<p class="text-center text-gray-400 text-sm py-4">'+((from||to)?"此區間沒有紀錄":"尚無請假紀錄")+'</p>';return}items.sort((a,b)=>b.ts-a.ts);el.innerHTML=items.map(it=>{if(it.kind==="adjust"){const a=it.data;if(a.kind==="settle"){const isCash=a.settleMode==="折現";const box=isCash?"bg-emerald-50 border-emerald-200":"bg-indigo-50 border-indigo-200";const pill=isCash?"bg-emerald-500":"bg-indigo-500";const txt=isCash?"text-emerald-700":"text-indigo-700";const per=(a.periodStart&&a.periodEnd)?('<p class="text-[11px] text-gray-500">年度 '+a.periodStart+' ~ '+a.periodEnd+'</p>'):'';return '<div class="rounded-xl p-3 border '+box+'"><div class="flex justify-between items-center mb-1"><span class="font-bold text-sm text-gray-800">特休年度結算</span><span class="text-[10px] px-2 py-0.5 rounded-full text-white font-medium '+pill+'">'+a.settleMode+'</span></div><p class="text-sm font-bold '+txt+'">'+a.settleMode+' '+a.settleDays+' 天</p>'+per+'<p class="text-[11px] text-gray-400 mt-0.5">'+a.time+(isCash?' ・折現金額由園方另行發放':' ・已加入新年度額度')+'</p></div>'}const pos=a.days>0,sign=pos?"+":"",col=pos?"text-green-600":"text-red-600";return '<div class="bg-purple-50 rounded-xl p-3 border border-purple-100"><div class="flex justify-between items-center mb-1"><span class="font-bold text-sm text-gray-800">特休調整</span><span class="status-badge status-adjust">特休調整</span></div><p class="text-sm font-bold '+col+'">'+sign+a.days+' 天</p><p class="text-xs text-gray-400 mt-0.5">'+a.time+(a.reason?' ・'+a.reason:'')+'</p></div>'}const l=it.data,b=l.status==="已核准"?"status-approved":l.status==="拒絕"?"status-rejected":l.status==="已銷假"?"status-cancel":"status-pending";return '<div class="bg-gray-50 rounded-xl p-3"><div class="flex justify-between items-center mb-1"><span class="font-bold text-sm text-gray-800">'+l.type+'</span><span class="status-badge '+b+'">'+l.status+'</span></div><p class="text-xs text-gray-500">'+l.start+' ~ '+l.end+'</p><p class="text-xs text-gray-400 mt-0.5">'+l.days+'天/'+l.hours+'hr'+(l.reason?' ・'+l.reason:'')+'</p>'+(l.remark?'<p class="text-xs text-brand mt-0.5">備註：'+l.remark+'</p>':'')+'</div>'}).join("")}catch(e){el.innerHTML='<p class="text-center text-red-400 text-sm py-4">載入失敗</p>'}}
 function getLocation(){return new Promise((res,rej)=>{if(!navigator.geolocation){rej(new Error("no GPS"));return}navigator.geolocation.getCurrentPosition(p=>res({lat:p.coords.latitude,lon:p.coords.longitude}),e=>{const m={1:"拒絕定位",2:"無法定位",3:"逾時"};rej(new Error(m[e.code]||"GPS失敗"))},{enableHighAccuracy:true,timeout:15000,maximumAge:0})})}
 // v9.1 只讀查詢類動作允許自動重試；寫入類動作（打卡／請假／審核／調整）一律不重試，避免重複寫入
-var XG_RETRY_SAFE=["check","checkWhitelist","getOptions","myLeaves","myAdjustments","checkAdmin","getTeacherListForAdmin","getMonthlyReminders","getPendingLeaves","getTeacherLeaveDetail","getAttendanceReport","getCancellableLeaves","getUnpaidLeaves","getAllTeachersQuota","getAdjustmentLog","getPendingSettlements","getWeekVerify"];
+var XG_RETRY_SAFE=["check","checkWhitelist","getOptions","myLeaves","myAdjustments","checkAdmin","getTeacherListForAdmin","getMonthlyReminders","getPendingLeaves","getTeacherLeaveDetail","getAttendanceReport","getCancellableLeaves","getUnpaidLeaves","getAllTeachersQuota","getAdjustmentLog","getPendingSettlements","getWeekVerify","getWeekVerifyDaily"];
 function _xgSleep(ms){return new Promise(function(r){setTimeout(r,ms)})}
 async function _postOnce(p){
   var r=await fetch(GAS_URL,{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify(p)});
@@ -313,7 +313,8 @@ async function _doTyphoon(){
 // ===== v9.7 核實上週出缺勤（管理員）=====
 // v9.8：打卡紀錄直接攤開、整週加班可修改、假單可改假別／時間、無假單日可補登
 // 後端 WeekVerify.gs v1.1：getWeekVerify（唯讀，可重試）／confirmWeekVerify、wvUpdateLeave、wvAddLeave（寫入，不重試）
-var _wv={weekOf:null,data:null,busy:false,ot:{}};
+// v10.0（2026-12-22）：加班改「按日核實」— 每天一格可改時數與處理方式（加班費／補休），走 DayVerify.gs 的 getWeekVerifyDaily／confirmDayVerify
+var _wv={weekOf:null,data:null,busy:false,ot:{},dot:{}};
 function _wvEsc(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;")}
 function _wvHM(m){m=Math.round(m||0);return Math.floor(m/60)+":"+String(m%60).padStart(2,"0")}
 function _wvIso(k){return String(k||"").replace(/\//g,"-")}
@@ -347,6 +348,12 @@ function _wvStyle(){
   +".wv-in.chg{border-color:#f59e0b;background:#fffbeb;font-weight:700;color:#b45309}"
   +".wv-note{width:130px;border:1px solid #cbd5e1;border-radius:6px;padding:3px 5px;font-size:11px}"
   +".wv-t th.we,.wv-t td.we{background:#fafbfc}"
+  +".wv-din{width:46px;border:1px solid #cbd5e1;border-radius:6px;padding:2px 3px;text-align:center;font-size:12px;margin-top:3px}"
+  +".wv-din.chg{border-color:#f59e0b;background:#fffbeb;font-weight:700;color:#b45309}"
+  +".wv-dmode{font-size:11px;border:1px solid #cbd5e1;border-radius:6px;padding:2px 2px;margin-top:3px;background:#fff}"
+  +".wv-dmode.comp{border-color:#7c3aed;color:#6d28d9;background:#f5f3ff}"
+  +".wv-dnote{display:block;width:100%;min-width:84px;border:1px solid #fcd34d;border-radius:6px;padding:2px 4px;font-size:10px;margin-top:3px}"
+  +".wv-dtype{display:block;font-size:10px;color:#7c3aed}"
   +"#wv-editor{position:fixed;inset:0;z-index:70;background:rgba(15,23,42,.45);display:flex;align-items:center;justify-content:center;padding:16px}"
   +"#wv-editor .card{background:#fff;border-radius:16px;max-width:380px;width:100%;padding:18px;box-shadow:0 20px 40px rgba(0,0,0,.2)}"
   +"#wv-editor label{display:block;font-size:12px;color:#475569;margin:10px 0 4px}"
@@ -367,7 +374,7 @@ function openWeekVerifyModal(){
     +'<div id="wv-status"></div>'
     +'<div id="wv-result"><div class="text-center text-gray-400 text-sm py-8">讀取打卡與請假紀錄中…</div></div>'
     +'</div>';
-  _wv.weekOf=null;_wv.data=null;_wv.ot={};
+  _wv.weekOf=null;_wv.data=null;_wv.ot={};_wv.dot={};
   try{_attSetWide(true)}catch(e){}
   m.classList.remove("hidden");
   wvLoad(0);
@@ -378,13 +385,16 @@ async function wvLoad(offset){
   var res=document.getElementById("wv-result");
   if(res)res.innerHTML='<div class="text-center text-gray-400 text-sm py-8">讀取打卡與請假紀錄中…</div>';
   try{
-    var p={action:"getWeekVerify",adminUid:userId,offset:offset||0};
+    var p={action:"getWeekVerifyDaily",adminUid:userId,offset:offset||0};
     if(_wv.weekOf)p.weekOf=_wv.weekOf;
     var r=await postToGAS(p);
     if(!r||!r.ok)throw new Error((r&&r.message)||"讀取失敗");
     var newWeek=_wvIso(r.weekStart);
-    if(newWeek!==_wv.weekOf)_wv.ot={};           // 換週才清掉未存的加班修改
+    if(newWeek!==_wv.weekOf){_wv.ot={};_wv.dot={}}   // 換週才清掉未存的加班修改
     _wv.data=r;_wv.weekOf=newWeek;
+    // v10.0 已存的按日核實值（本地有修改就以本地為準）
+    var dov=r.dayOverrides||{};
+    Object.keys(dov).forEach(function(u){if(!_wv.dot[u])_wv.dot[u]={};Object.keys(dov[u]).forEach(function(k){if(!_wv.dot[u][k])_wv.dot[u][k]={h:dov[u][k].h,mode:dov[u][k].mode,note:dov[u][k].note||""}})});
     // 已核實的週：帶入當時存的加班核實值（本地有修改就以本地為準）
     var ov=r.overrides||{};
     Object.keys(ov).forEach(function(u){if(!_wv.ot[u])_wv.ot[u]={ot:ov[u].ot,note:ov[u].note||""}});
@@ -398,15 +408,30 @@ function _wvStatusHtml(r){
   if(r.isCurrentOrFuture)return '<div class="rounded-xl bg-gray-50 border border-gray-200 text-gray-600 text-sm px-3 py-2">⏳ 這週還沒結束，可以先看、先改假單，週一以後再核實</div>';
   return '<div class="rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-sm px-3 py-2">⚠️ 尚未核實</div>';
 }
-function _wvFinalOt(t){var o=_wv.ot[t.uid];return(o&&o.ot!==""&&o.ot!==null&&o.ot!==undefined)?_wvNum(o.ot):t.otHours}
+// v10.0 按日：每格的核實值（本地修改 → 已存 → 系統建議）
+function _wvDayKeys(t){
+  var ks={};Object.keys(t.dv||{}).forEach(function(k){ks[k]=1});Object.keys(_wv.dot[t.uid]||{}).forEach(function(k){ks[k]=1});
+  return Object.keys(ks).sort();
+}
+function _wvDayVal(t,k){
+  var sys=(t.dv&&t.dv[k])||{sysH:0,mode:"pay"},o=(_wv.dot[t.uid]||{})[k]||{};
+  var h=(o.h!==undefined&&o.h!==null&&o.h!=="")?_wvNum(o.h):sys.sysH;
+  return{sys:sys.sysH,sysMode:sys.mode,h:h,mode:o.mode||sys.mode,note:o.note||"",chg:(h!==sys.sysH||(o.mode||sys.mode)!==sys.mode)};
+}
+function _wvTeacherSum(t){
+  var s={sys:0,pay:0,comp:0,chg:0};
+  _wvDayKeys(t).forEach(function(k){var v=_wvDayVal(t,k);s.sys+=v.sys;if(v.mode==="comp")s.comp+=v.h;else s.pay+=v.h;if(v.chg)s.chg++});
+  s.sys=Math.round(s.sys*100)/100;s.pay=Math.round(s.pay*100)/100;s.comp=Math.round(s.comp*100)/100;return s;
+}
+function _wvFinalOt(t){return _wvTeacherSum(t).pay}
 function _wvTotals(){
-  var r=_wv.data,sys=0,fin=0;
-  r.teachers.forEach(function(t){sys+=t.otHours;fin+=_wvFinalOt(t)});
-  return{sys:Math.round(sys*100)/100,fin:Math.round(fin*100)/100};
+  var r=_wv.data,sys=0,pay=0,comp=0;
+  r.teachers.forEach(function(t){var s=_wvTeacherSum(t);sys+=s.sys;pay+=s.pay;comp+=s.comp});
+  return{sys:Math.round(sys*100)/100,fin:Math.round(pay*100)/100,comp:Math.round(comp*100)/100};
 }
 function _wvTotalHtml(){
   var t=_wvTotals();
-  return '加班合計：系統 <span class="wv-ot">'+t.sys+' 小時</span>'+(t.fin!==t.sys?'　→　核實 <span class="wv-ot" style="color:#047857">'+t.fin+' 小時</span>':'');
+  return '系統建議合計 <span class="wv-ot">'+t.sys+' 小時</span>　→　核實：加班費 <span class="wv-ot" style="color:#047857">'+t.fin+' 小時</span>'+(t.comp?'｜補休 <span class="wv-ot" style="color:#6d28d9">'+t.comp+' 小時</span>':'');
 }
 function wvRender(){
   var r=_wv.data;if(!r)return;
@@ -415,10 +440,10 @@ function wvRender(){
   document.getElementById("wv-status").innerHTML=_wvStatusHtml(r);
   var warnN=0;
   var h='<div class="flex flex-wrap items-center justify-between gap-2 mb-1"><div id="wv-total" class="text-xs font-semibold text-gray-600">'+_wvTotalHtml()+'</div>'
-    +'<div class="text-[11px] text-gray-400">點紅色假單可修改；姓名下或缺勤日可「＋補假」「＋補卡」；加班(核實)欄可直接改</div></div>';
+    +'<div class="text-[11px] text-gray-400">點紅色假單可修改；姓名下或缺勤日可「＋補假」「＋補卡」；每天的加班時數與「加班費／補休」可直接改</div></div>';
   h+='<div class="wv-wrap" style="max-height:62vh"><table class="wv-t"><thead><tr><th class="nm">老師</th>';
-  days.forEach(function(d){h+='<th class="'+(d.weekend?"we":"")+'">'+_wvEsc(d.label)+'</th>'});
-  h+='<th class="sep">出勤</th><th>加班<br>系統</th><th>加班<br>核實</th><th>調整說明</th><th>已核准請假</th><th>待審核</th><th>缺卡／缺勤</th></tr></thead><tbody>';
+  days.forEach(function(d){h+='<th class="'+(d.weekend?"we":"")+'">'+_wvEsc(d.label)+(d.dayType&&d.dayType!=="weekday"?'<span class="wv-dtype">'+_wvEsc(d.dayTypeLabel)+'</span>':'')+(d.special&&d.special!=="國定假日"?'<span class="wv-dtype" style="color:#0369a1">'+_wvEsc(d.special)+'</span>':'')+'</th>'});
+  h+='<th class="sep">出勤</th><th>系統<br>建議</th><th>核實<br>加班費</th><th>核實<br>補休</th><th>已核准請假</th><th>待審核</th><th>缺卡／缺勤</th></tr></thead><tbody>';
   r.teachers.forEach(function(t,ti){
     var warn=t.missing&&t.missing.length;if(warn)warnN++;
     h+='<tr class="'+(warn?"warn":"")+'"><td class="nm">'+_wvEsc(t.label)+(t.owner?'':'<br><button type="button" class="wv-add" onclick="wvAddLeaveUI('+ti+',null)">＋補假</button> <button type="button" class="wv-add" style="border-color:#a78bfa;color:#6d28d9" onclick="wvPunchUI('+ti+',null)">＋補卡</button>')+'</td>';
@@ -429,17 +454,23 @@ function wvRender(){
         c+='<button type="button" class="wv-lvb'+(l.pending?' pd':'')+'" onclick="wvEditLeave('+ti+',\''+d.key+'\','+li+')">✏️ '+_wvEsc(l.type)+' '+_wvEsc(l.time)+(l.pending?'（待審）':'')+'</button>';
       });
       if(x.missing)c+='<span class="wv-mis">⚠️ '+_wvEsc(x.missing)+'</span>'+(t.owner?'':'<button type="button" class="wv-add" style="border-color:#a78bfa;color:#6d28d9" onclick="wvPunchUI('+ti+',\''+d.key+'\')">＋補卡</button>');
-      if(x.otMin)c+='<span class="wv-otd">超時 '+_wvHM(x.otMin)+'｜計 '+x.otH+'h</span>';
-      if(d.weekend&&x.dur)c+='<span class="wv-otd">週末 '+_wvHM(x.dur)+'</span>';
+      if(x.otMin)c+='<span class="wv-otd">超時 '+_wvHM(x.otMin)+'｜建議 '+x.otH+'h</span>';
+      if(d.weekend&&x.dur)c+='<span class="wv-otd">'+_wvEsc(d.dayTypeLabel||"週末")+' '+_wvHM(x.dur)+(t.dv&&t.dv[d.key]?'｜建議 '+t.dv[d.key].sysH+'h':'')+'</span>';
+      if((t.dv&&t.dv[d.key])||((_wv.dot[t.uid]||{})[d.key])){
+        var dv=_wvDayVal(t,d.key);
+        c+='<div><input type="number" inputmode="decimal" min="0" max="16" step="0.5" class="wv-din'+(dv.chg?' chg':'')+'" value="'+dv.h+'" oninput="wvDayInput(\''+t.uid+'\',\''+d.key+'\',this)">'
+          +'<select class="wv-dmode'+(dv.mode==="comp"?' comp':'')+'" onchange="wvDayMode(\''+t.uid+'\',\''+d.key+'\',this)"><option value="pay"'+(dv.mode==="pay"?' selected':'')+'>加班費</option><option value="comp"'+(dv.mode==="comp"?' selected':'')+'>補休</option></select>'
+          +(dv.chg||dv.note?'<input type="text" maxlength="200" class="wv-dnote" placeholder="原因" value="'+_wvEsc(dv.note)+'" oninput="wvDayNote(\''+t.uid+'\',\''+d.key+'\',this)">':'')+'</div>';
+      }
       if(x.absent&&!t.owner)c+='<span class="wv-mis">無打卡、無假單</span><button type="button" class="wv-add" style="border-color:#f87171;color:#dc2626" onclick="wvAddLeaveUI('+ti+',\''+d.key+'\')">＋補假</button> <button type="button" class="wv-add" style="border-color:#a78bfa;color:#6d28d9" onclick="wvPunchUI('+ti+',\''+d.key+'\')">＋補卡</button>';
       if(!c)c='<span class="wv-dash">—</span>';
       h+='<td class="day'+(d.weekend?" we":"")+'">'+c+'</td>';
     });
-    var o=_wv.ot[t.uid]||{},fin=_wvFinalOt(t),chg=fin!==t.otHours;
+    var sm=_wvTeacherSum(t);
     h+='<td class="sep">'+t.workDays+'</td>';
-    h+='<td>'+(t.otHours?'<span class="wv-ot">'+t.otHours+'</span>':'0')+(t.otMin?'<span class="wv-sub">原始 '+_wvHM(t.otMin)+'</span>':'')+'</td>';
-    h+='<td><input type="number" inputmode="decimal" min="0" max="80" step="0.5" class="wv-in'+(chg?' chg':'')+'" value="'+fin+'" oninput="wvOtInput(\''+t.uid+'\',this,'+t.otHours+')"></td>';
-    h+='<td><input type="text" maxlength="200" class="wv-note" placeholder="'+(chg?'請填原因':'（選填）')+'" value="'+_wvEsc(o.note||"")+'" oninput="wvNoteInput(\''+t.uid+'\',this)"></td>';
+    h+='<td id="wv-sys-'+ti+'">'+(sm.sys?'<span class="wv-ot">'+sm.sys+'</span>':'0')+(t.otMin?'<span class="wv-sub">平日超時 '+_wvHM(t.otMin)+'</span>':'')+'</td>';
+    h+='<td id="wv-pay-'+ti+'"><span class="wv-ot" style="color:#047857">'+sm.pay+'</span>'+(sm.chg?'<span class="wv-sub">改 '+sm.chg+' 天</span>':'')+'</td>';
+    h+='<td id="wv-comp-'+ti+'">'+(sm.comp?'<span class="wv-ot" style="color:#6d28d9">'+sm.comp+'</span>':'<span class="wv-dash">—</span>')+'</td>';
     h+='<td class="lft">'+(t.ap.length?t.ap.map(function(a){return '<span class="wv-lv">'+_wvEsc(a.type)+' '+a.d+'天（'+a.h+'h）'+(a.split?'＊':'')+'</span>'}).join(''):'<span class="wv-dash">—</span>')+'</td>';
     h+='<td class="lft">'+(t.pd.length?t.pd.map(function(a){return '<span class="wv-pd">'+_wvEsc(a.type)+' '+a.d+'天（'+a.h+'h）'+(a.split?'＊':'')+'</span>'}).join(''):'<span class="wv-dash">—</span>')+'</td>';
     h+='<td class="lft">'+(warn?t.missing.map(function(x){return '<span class="wv-mis">'+_wvEsc(x)+'</span>'}).join(''):'<span class="wv-dash">—</span>')+'</td>';
@@ -447,7 +478,7 @@ function wvRender(){
   });
   h+='</tbody></table></div>';
   if(warnN)h+='<div class="text-xs text-red-600 mt-1">有 '+warnN+' 位老師有缺卡或缺勤提醒（淡紅底），可用「＋補假」補登，或請老師補打卡。</div>';
-  h+='<div class="text-[11px] text-gray-400 leading-relaxed mt-2">計算規則：平日在園＝最晚下班卡 − 最早上班卡；超過 '+_wvHM(r.rules.workMin)+'（含 1 小時午休）為加班，逐日計，整點照算、餘數超過 '+r.rules.roundMin+' 分鐘記 1 小時。缺卡當日不計加班。週末出勤另列。請假以假單天數／時數為準，＊為跨週假單按平日比例拆分；待審核不計入。<br>修改假單／補假會直接寫入原始假單並同步日曆，特休餘額自動重算；加班核實值只存在核實紀錄。</div>';
+  h+='<div class="text-[11px] text-gray-400 leading-relaxed mt-2">系統建議：平日在園＝最晚下班卡 − 最早上班卡；超過 '+_wvHM(r.rules.workMin)+'（含 1 小時午休）為加班，整點照算、餘數超過 '+r.rules.roundMin+' 分鐘記 1 小時。週六（休息日）、週日、國定假日出勤以在園時間計，滿 5 小時扣 1 小時休息，預設週六記「補休」、其餘記「加班費」。缺卡當日不計，補卡後再核實。<b>薪資以每天的核實時數為準。</b>請假以假單天數／時數為準，＊為跨週假單按平日比例拆分；待審核不計入。<br>修改假單／補假會直接寫入原始假單並同步日曆，特休餘額自動重算；加班核實值存在 Daily_Verify（每日）與 Weekly_Verify（週合計）。</div>';
   if(r.isCurrentOrFuture){
     h+='<button disabled class="w-full mt-3 bg-gray-200 text-gray-500 rounded-xl py-3 font-medium text-sm">這週還沒結束，無法核實</button>';
   }else{
@@ -456,6 +487,33 @@ function wvRender(){
   }
   document.getElementById("wv-result").innerHTML=h;
 }
+// v10.0 按日輸入
+function _wvDot(uid,k){if(!_wv.dot[uid])_wv.dot[uid]={};if(!_wv.dot[uid][k])_wv.dot[uid][k]={};return _wv.dot[uid][k]}
+function _wvRefreshRow(uid){
+  var r=_wv.data,ti=-1;r.teachers.forEach(function(t,i){if(t.uid===uid)ti=i});if(ti<0)return;
+  var t=r.teachers[ti],sm=_wvTeacherSum(t);
+  var a=document.getElementById("wv-pay-"+ti);if(a)a.innerHTML='<span class="wv-ot" style="color:#047857">'+sm.pay+'</span>'+(sm.chg?'<span class="wv-sub">改 '+sm.chg+' 天</span>':'');
+  var b=document.getElementById("wv-comp-"+ti);if(b)b.innerHTML=sm.comp?'<span class="wv-ot" style="color:#6d28d9">'+sm.comp+'</span>':'<span class="wv-dash">—</span>';
+  var tot=document.getElementById("wv-total");if(tot)tot.innerHTML=_wvTotalHtml();
+}
+function _wvEnsureNote(uid,k,el){
+  var box=el.parentNode;if(!box||box.querySelector(".wv-dnote"))return;
+  var n=document.createElement("input");n.type="text";n.maxLength=200;n.className="wv-dnote";n.placeholder="原因";
+  n.oninput=function(){wvDayNote(uid,k,n)};box.appendChild(n);
+}
+function wvDayInput(uid,k,el){
+  var t=_wv.data.teachers.filter(function(x){return x.uid===uid})[0];
+  _wvDot(uid,k).h=el.value;
+  var v=_wvDayVal(t,k);el.classList.toggle("chg",v.chg);if(v.chg)_wvEnsureNote(uid,k,el);
+  _wvRefreshRow(uid);
+}
+function wvDayMode(uid,k,el){
+  var t=_wv.data.teachers.filter(function(x){return x.uid===uid})[0];
+  _wvDot(uid,k).mode=el.value;el.classList.toggle("comp",el.value==="comp");
+  if(_wvDayVal(t,k).chg)_wvEnsureNote(uid,k,el);
+  _wvRefreshRow(uid);
+}
+function wvDayNote(uid,k,el){_wvDot(uid,k).note=el.value}
 function wvOtInput(uid,el,sys){
   if(!_wv.ot[uid])_wv.ot[uid]={ot:"",note:""};
   _wv.ot[uid].ot=el.value;
@@ -570,16 +628,18 @@ async function wvDelPunch(ti,dayKey,pi){
 // ---- 核實存檔 ----
 async function wvConfirm(){
   var r=_wv.data;if(!r||_wv.busy)return;
-  var overrides={},changed=[],missingNote=[];
+  var days={},changed=[],missingNote=[];
   r.teachers.forEach(function(t){
-    var o=_wv.ot[t.uid];if(!o)return;
-    var fin=_wvFinalOt(t),note=String(o.note||"").trim();
-    if(fin!==t.otHours||note){overrides[t.uid]={ot:fin,note:note}}
-    if(fin!==t.otHours){changed.push(t.label+"："+t.otHours+" → "+fin+" 小時");if(!note)missingNote.push(t.label)}
+    _wvDayKeys(t).forEach(function(k){
+      var v=_wvDayVal(t,k),note=String(v.note||"").trim();
+      if(!days[t.uid])days[t.uid]={};
+      days[t.uid][k]={h:v.h,mode:v.mode,note:note};
+      if(v.chg){changed.push(t.label+" "+k.substring(5)+"："+v.sys+"h → "+v.h+"h"+(v.mode==="comp"?"（補休）":""));if(!note)missingNote.push(t.label+" "+k.substring(5))}
+    });
   });
-  if(missingNote.length&&!confirm("以下老師的加班有修改但沒填調整說明：\n"+missingNote.join("、")+"\n\n仍要存檔嗎？"))return;
+  if(missingNote.length&&!confirm("以下有修改但沒填原因：\n"+missingNote.join("、")+"\n\n仍要存檔嗎？"))return;
   var tt=_wvTotals();
-  var msg="確認核實 "+r.rangeLabel+" 的出缺勤？\n\n加班合計：系統 "+tt.sys+" 小時"+(tt.fin!==tt.sys?"，核實 "+tt.fin+" 小時":"");
+  var msg="確認核實 "+r.rangeLabel+" 的出缺勤？\n\n系統建議 "+tt.sys+" 小時\n核實：加班費 "+tt.fin+" 小時"+(tt.comp?"、補休 "+tt.comp+" 小時":"");
   if(changed.length)msg+="\n\n修改的加班：\n"+changed.join("\n");
   if(r.verified)msg+="\n\n這週已由 "+r.verified.by+" 於 "+r.verified.at+" 核實過，將覆蓋舊紀錄。";
   if(!confirm(msg))return;
@@ -587,11 +647,11 @@ async function wvConfirm(){
   _wv.busy=true;
   if(btn){btn.disabled=true;btn.textContent="存檔中…"}
   try{
-    var res=await postToGAS({action:"confirmWeekVerify",adminUid:userId,weekOf:_wv.weekOf,overrides:overrides});
+    var res=await postToGAS({action:"confirmDayVerify",adminUid:userId,weekOf:_wv.weekOf,days:days});
     if(!res||!res.ok)throw new Error((res&&res.message)||"存檔失敗");
-    _wv.busy=false;
+    _wv.busy=false;_wv.dot={};
     await wvLoad(0);
-    alert("✅ 已核實並存檔\n加班合計：系統 "+res.totalOt+" 小時｜核實 "+res.totalOtFinal+" 小時（修改 "+res.changed+" 位）");
+    alert("✅ 已按日核實並存檔\n系統建議 "+res.totalSys+" 小時｜加班費 "+res.totalPay+" 小時｜補休 "+res.totalComp+" 小時（修改 "+res.changed+" 天）");
   }catch(e){
     alert("核實失敗："+(e&&e.message?e.message:e)+"\n\n可以直接再按一次（重複核實會覆蓋，不會產生重複資料）。");
     if(btn){btn.disabled=false;btn.textContent=r.verified?'🔁 重新核實並存檔（覆蓋先前紀錄）':'✅ 核實無誤，存檔'}
