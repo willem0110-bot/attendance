@@ -263,6 +263,10 @@ async function init(){
 
     step = "backend";
     const r = await postToGAS({ uid:userId, action:"check", lat:0, lon:0 });
+    if(r && r.pending){
+      notice("⏳", "等待園長核准", r.message, false, false);
+      return;
+    }
     if(r && r.reason === "auth"){
       notice("🔒", "請重新登入 LINE", r.message, false, true);
       return;
